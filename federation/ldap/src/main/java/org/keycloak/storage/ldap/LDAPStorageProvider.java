@@ -409,7 +409,7 @@ public class LDAPStorageProvider implements UserStorageProvider,
         }
         return StreamsUtil.paginatedStream(
                 // search users but not force import returning null as they were returned before by the DB
-                result.map(ldapObject -> importUserFromLDAP(session, realm, ldapObject, ImportType.NOT_FORCED_RETURN_NULL))
+                result.map(ldapObject -> importUserForSearch(realm, ldapObject))
                         .filter(Objects::nonNull),
                 firstResult, maxResults);
     }
@@ -1132,6 +1132,34 @@ public class LDAPStorageProvider implements UserStorageProvider,
             ldapQuery.setSearchScope(SearchControls.OBJECT_SCOPE);
             return ldapQuery.getFirstResult();
         }
+    }
+
+    protected UserModel importUserForSearch(RealmModel realm, LDAPObject ldapObject) {
+        UserModel user = importUserFromLDAP(session, realm, ldapObject, ImportType.NOT_FORCED_RETURN_NULL);
+        return user != null ? user : findConcurrentlyImportedUser(realm, ldapObject);
+    }
+
+    protected UserModel getLocalUserByUsername(RealmModel realm, String username) {
+        return UserStoragePrivateUtil.userLocalStorage(session).getUserByUsername(realm, username);
+    }
+
+    /**
+     * The search filters out the LDAP entries that already have a local user, so an entry that reaches the import
+     * had no local user with that username at that time. If the import still reports an existing user, another
+     * request imported the same LDAP user in between and the DB search could not have returned it. Return that
+     * user so the search does not drop it. A user that is only known under a different username (for example
+     * after a rename in LDAP) is not found by username here and is still skipped, as the DB search returned it.
+     */
+    private UserModel findConcurrentlyImportedUser(RealmModel realm, LDAPObject ldapObject) {
+        if (!model.isImportEnabled()) {
+            return null;
+        }
+        String username = LDAPUtils.getUsername(ldapObject, ldapIdentityStore.getConfig());
+        UserModel local = getLocalUserByUsername(realm, username);
+        if (local == null || ldapObject.getUuid() == null || !ldapObject.getUuid().equals(local.getFirstAttribute(LDAPConstants.LDAP_ID))) {
+            return null;
+        }
+        return proxy(realm, local, ldapObject, false);
     }
 
     private Predicate<LDAPObject> filterLocalUsers(RealmModel realm) {
